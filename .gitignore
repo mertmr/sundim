@@ -1,0 +1,7 @@
+/build/
+/.signing/
+/.private/
+.DS_Store
+*.jks
+*.keystore
+*.env
