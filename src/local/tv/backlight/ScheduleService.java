@@ -17,6 +17,9 @@ public class ScheduleService extends Service {
             if (power.isInteractive()) {
                 try { Backlight.apply(ScheduleService.this); }
                 catch (Exception e) { Backlight.prefs(ScheduleService.this).edit().putString("lastError", e.getMessage()).apply(); }
+            } else {
+                // Still report liveness so the UI does not call a sleeping service interrupted.
+                Backlight.heartbeat(ScheduleService.this);
             }
             handler.removeCallbacks(this);
             handler.postDelayed(this, 30000);
@@ -26,10 +29,11 @@ public class ScheduleService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         NotificationManager nm = getSystemService(NotificationManager.class);
-        nm.createNotificationChannel(new NotificationChannel("schedule", "Backlight schedule", NotificationManager.IMPORTANCE_LOW));
+        if (nm.getNotificationChannel("schedule") == null)
+            nm.createNotificationChannel(new NotificationChannel("schedule", "Backlight schedule", NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
         Notification note = new Notification.Builder(this, "schedule")
-                .setSmallIcon(android.R.drawable.ic_menu_day).setContentTitle("SunDim is running")
+                .setSmallIcon(R.drawable.ic_notification).setContentTitle("SunDim is running")
                 .setContentText("Day and night levels apply automatically. Open to edit or stop.")
                 .setContentIntent(open).setOngoing(true).build();
         startForeground(1, note);

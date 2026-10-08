@@ -1,14 +1,22 @@
 package local.tv.backlight;
 
 import java.util.Calendar;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.TimeZone;
 
 /** Local sunrise/sunset, using Meeus solar equations and a -0.833 degree horizon. */
 public final class SunTimes {
     public final long sunrise, sunset;
     public final boolean polarDay;
-    private static String cachedKey;
-    private static SunTimes cached;
+    private static final int CACHE_SIZE = 8;
+    /** Small access-ordered cache; the UI asks for today and tomorrow every second. */
+    private static final LinkedHashMap<String, SunTimes> CACHE =
+            new LinkedHashMap<String, SunTimes>(16, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(Map.Entry<String, SunTimes> eldest) {
+                    return size() > CACHE_SIZE;
+                }
+            };
     private SunTimes(long rise, long set, boolean day) { sunrise=rise; sunset=set; polarDay=day; }
     private static double sin(double d) { return Math.sin(Math.toRadians(d)); }
     private static double cos(double d) { return Math.cos(Math.toRadians(d)); }
@@ -44,15 +52,17 @@ public final class SunTimes {
         if(!Double.isFinite(latitude)||!Double.isFinite(longitude)||Math.abs(latitude)>89.9||Math.abs(longitude)>180)
             throw new IllegalArgumentException("Use latitude −89.9…89.9 and longitude −180…180");
         String key=local.get(Calendar.YEAR)+":"+local.get(Calendar.DAY_OF_YEAR)+":"+latitude+":"+longitude;
-        if(key.equals(cachedKey)) return cached;
+        SunTimes hit = CACHE.get(key);
+        if (hit != null) return hit;
         Calendar utc=Calendar.getInstance(TimeZone.getTimeZone("UTC")); utc.clear();
         utc.set(local.get(Calendar.YEAR),local.get(Calendar.MONTH),local.get(Calendar.DAY_OF_MONTH));
         long midnight=utc.getTimeInMillis(); double jd=midnight/86400000.0+2440587.5;
         double rise=event(jd,latitude,longitude,true),set=event(jd,latitude,longitude,false);
         boolean polar=Double.isInfinite(rise)||Double.isInfinite(set);
-        cached=new SunTimes(polar?Long.MIN_VALUE:midnight+Math.round(rise*60000),
+        SunTimes value=new SunTimes(polar?Long.MIN_VALUE:midnight+Math.round(rise*60000),
                 polar?Long.MIN_VALUE:midnight+Math.round(set*60000),rise==Double.NEGATIVE_INFINITY);
-        cachedKey=key;return cached;
+        CACHE.put(key, value);
+        return value;
     }
     public boolean isDay(long now) { return sunrise==Long.MIN_VALUE?polarDay:now>=sunrise&&now<sunset; }
     public String label(TimeZone zone) {

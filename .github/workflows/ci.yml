@@ -1,0 +1,40 @@
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      # Pure logic only: these classes must keep compiling with a plain JDK.
+      - run: ./test.sh
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-34" "build-tools;36.0.0"
+      # Builds an unsigned-equivalent, throwaway-signed APK to prove the sources compile.
+      - name: Build APK with an ephemeral key
+        run: |
+          export ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT"
+          export TV_SIGNING_PASSWORD=ci-ephemeral-password
+          keytool -genkeypair -keystore ci.jks -alias backlight -keyalg RSA -keysize 2048 \
+            -validity 30 -storepass "$TV_SIGNING_PASSWORD" -keypass "$TV_SIGNING_PASSWORD" \
+            -dname "CN=CI"
+          export TV_SIGNING_KEYSTORE=ci.jks
+          ./build.sh
+          "$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner" verify build/SunDim.apk
