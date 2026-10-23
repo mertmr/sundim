@@ -40,6 +40,11 @@ public class ControlReceiver extends BroadcastReceiver {
                 changed |= putIfPresent(profile, PictureProfile.COLOR_TEMPERATURE, i, "colorTemperature");
                 if (changed) Backlight.saveNightPictureProfile(c, profile);
                 if (Backlight.enabled(c)) Backlight.enable(c);
+            } else if ("reapply".equals(action)) {
+                // Re-sends the current level without stopping the schedule; the
+                // firmware is only notified about backlight changes, so this is
+                // the quickest way to confirm the panel follows the schedule.
+                Backlight.apply(c);
             } else if ("dump".equals(action)) {
                 setResultCode(0);
                 setResultData(Backlight.dump(c));
@@ -61,6 +66,7 @@ public class ControlReceiver extends BroadcastReceiver {
                     + "; desired=" + Backlight.desired(c)
                     + "; actual=" + Backlight.read(c, Backlight.BACKLIGHT)
                     + "; nightPicture=" + Backlight.nightPictureEnabled(c)
+                    + "; applied=" + Backlight.appliedAgo(c) + "s"
                     + "; error=" + Backlight.lastError(c));
             if (Backlight.prefs(c).getBoolean("solar", false)) setResultData(getResultData() + "; " + Backlight.sun(c).label(java.util.TimeZone.getDefault()));
         } catch (Exception e) { setResultCode(1); setResultData(e.toString()); }

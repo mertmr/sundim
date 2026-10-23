@@ -69,6 +69,12 @@ public final class Backlight {
 
     static String lastError(Context c) { return prefs(c).getString("lastError", ""); }
 
+    /** Seconds since the last successful apply, or -1 when it never ran. */
+    static long appliedAgo(Context c) {
+        long at = prefs(c).getLong("appliedAt", 0L);
+        return at == 0L ? -1L : Math.max(0L, System.currentTimeMillis() - at) / 1000L;
+    }
+
     // ---------------------------------------------------------------- settings
 
     static String read(Context c, String key) {
@@ -88,6 +94,24 @@ public final class Backlight {
         if (value.equals(Settings.Global.getString(c.getContentResolver(), key))) return;
         if (!Settings.Global.putString(c.getContentResolver(), key, value))
             throw new IllegalStateException("Could not update " + key);
+    }
+
+    /**
+     * Re-sends the backlight value. The firmware only pushes {@link #BACKLIGHT}
+     * to the panel when it observes a change, and a standby wake or an input
+     * switch can reset the panel while the stored value still matches the
+     * schedule. An unchanged value is therefore re-sent through one adjacent
+     * step, which is imperceptible but guarantees a real change notification.
+     */
+    private static void writeBacklight(Context c, String value, int level) {
+        if (value.equals(read(c, BACKLIGHT)))
+            writeBacklightRaw(c, Integer.toString(level >= Schedule.MAX_LEVEL ? level - 1 : level + 1));
+        writeBacklightRaw(c, value);
+    }
+
+    private static void writeBacklightRaw(Context c, String value) {
+        if (!Settings.Global.putString(c.getContentResolver(), BACKLIGHT, value))
+            throw new IllegalStateException("Could not update " + BACKLIGHT);
     }
 
     /**
@@ -285,12 +309,21 @@ public final class Backlight {
         int level = Schedule.level(current, p.getInt("dayLevel", 60), p.getInt("nightLevel", 25));
         String value = Integer.toString(level);
         Store store = store(c);
-        // Populate remembered levels before turning off content-based Eco modes.
-        for (String mode : MODES) for (int source = 0; source <= 1; source++) store.write(sliderKey(mode, source), value);
-        for (String key : MODE_KEYS) store.write(key, "0");
-        store.write(BACKLIGHT, value);
+        String error = "";
+        try {
+            // Populate remembered levels before turning off content-based Eco modes.
+            for (String mode : MODES) for (int source = 0; source <= 1; source++) store.write(sliderKey(mode, source), value);
+            for (String key : MODE_KEYS) store.write(key, "0");
+        } catch (Exception e) {
+            // One rejected auxiliary key must not keep the panel from reaching
+            // the scheduled level; report it and still write the backlight.
+            error = String.valueOf(e.getMessage());
+        }
+        writeBacklight(c, value, level);
         applyPicture(c, store, current != Schedule.DAY);
-        prefs(c).edit().putString("lastError", "").apply();
+        SharedPreferences.Editor result = p.edit().putLong("appliedAt", System.currentTimeMillis());
+        if (!error.equals(lastError(c))) result.putString("lastError", error);
+        result.apply();
     }
 
     /**

@@ -9,7 +9,7 @@ SunDim adjusts a compatible Android TV’s panel backlight at local sunrise and 
 - Late night begins at a third configurable time (23:00 by default, two hours after sunset in solar mode) and dims to a fixed 15%.
 - Optional **night picture** profile: contrast, black level, gamma, and colour temperature are dimmed and warmed after sunset, the same way the TV’s own picture menu writes them.
 - No phone, hub, cloud account, internet permission, or ongoing ADB connection.
-- Reapplies the schedule when the TV wakes or its picture mode changes.
+- Reapplies the schedule on wake, on picture mode changes, and on every 30-second check, so a firmware reset cannot leave the panel at the wrong level.
 - Starts after TV boot and app updates; stopping restores the saved original settings.
 
 ## Compatibility
@@ -54,8 +54,9 @@ Defaults match the values observed on the reference TV, so switching the feature
 `./control.sh` wraps `am broadcast` to the app’s protected control receiver:
 
 ```sh
-./control.sh TV_IP status       # enabled/running/desired/actual/error, plus solar times
+./control.sh TV_IP status       # enabled/running/desired/actual/applied/error, plus solar times
 ./control.sh TV_IP dump         # firmware probe: which settings exist and their values
+./control.sh TV_IP reapply      # re-send the current level without stopping the schedule
 ./control.sh TV_IP enable
 ./control.sh TV_IP disable      # restore originals
 ./control.sh TV_IP configure --ei dayLevel 60 --ei nightLevel 25 --ei dayStart 480 --ei nightStart 1260 --ei lateStart 1380
@@ -88,5 +89,7 @@ Vestel’s service reads `picture_backlight` and remembered per-mode backlight l
 The decision logic (`TimeWindow`, `SunTimes`, `Schedule`, `Backup`, `PictureProfile`) is kept free of Android types and covered by plain JVM tests. `Backup` restores only keys the snapshot actually contains, so adding a key in a later release cannot make an older backup fail half way through a restore. Written levels are clamped to 5–100%, stored coordinates are clamped before use, and a corrupt preference degrades to a readable message instead of crashing the UI.
 
 The foreground service keeps a heartbeat; the UI reports “running” only when the service has checked in recently, so a force-stopped service is no longer shown as active. Sunrise/sunset calculations use Meeus solar equations and a standard 0.833° horizon correction; see [NOAA’s calculation details](https://gml.noaa.gov/grad/solcalc/calcdetails.html). Events are calculated for the local calendar date and displayed in the TV’s timezone. The TV’s clock and saved coordinates must be correct. Checks run every 30 seconds while awake, with daily solar results cached. Standby uses no wake lock.
+
+Vestel’s picture service only forwards `picture_backlight` to the panel when it observes a *change*: a write of the same value produces no notification, and the service also drops a value the panel hardware already reports. A standby wake or an input switch could therefore reset the panel while SunDim’s stored level still matched the schedule, and every later check was a silent no-op until the level next crossed a boundary (or the schedule was restarted). Each check now re-sends the level even when it is unchanged, stepping 1% away and back so the firmware always receives a real change. That step is not visible, and it repairs the panel within one 30-second tick.
 
 Tests cover clock boundaries, overnight schedules, invalid inputs, countdowns, level clamping, solar event boundaries, date changes, seasonal daylight, polar day/night, backup/restore round trips, deletion of originally absent keys, and forward-compatible restore from an older backup. Live TV tests verified dimming, day/night levels, restoration, and service restart after an APK update. No vendor APKs or proprietary vendor code are included.

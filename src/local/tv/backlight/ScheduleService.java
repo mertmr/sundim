@@ -38,8 +38,10 @@ public class ScheduleService extends Service {
                 .setContentIntent(open).setOngoing(true).build();
         startForeground(1, note);
         observer = new ContentObserver(handler) { @Override public void onChange(boolean self) { refresh(); } };
+        // Only picture_mode is observed: apply() now re-sends picture_backlight
+        // even when it is unchanged, so observing that key would make the
+        // service react to its own write every 30 seconds.
         getContentResolver().registerContentObserver(Settings.Global.getUriFor("picture_mode"), false, observer);
-        getContentResolver().registerContentObserver(Settings.Global.getUriFor("picture_backlight"), false, observer);
         receiver = new BroadcastReceiver() { @Override public void onReceive(Context c, Intent i) { refresh(); } };
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_SCREEN_ON); filter.addAction(Intent.ACTION_TIME_CHANGED); filter.addAction(Intent.ACTION_TIMEZONE_CHANGED);
