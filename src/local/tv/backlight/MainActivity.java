@@ -70,7 +70,7 @@ public class MainActivity extends Activity {
         sunLabel = text("", 16); root.addView(sunLabel);
 
         dayTime = timeField(p.getInt("dayStart", 480)); nightTime = timeField(p.getInt("nightStart", 1260));
-        lateTime = timeField(p.getInt("lateStart", Schedule.DEFAULT_LATE_START));
+        lateTime = timeField(Backlight.lateStart(this));
         dayLabel = text("", 20); nightLabel = text("", 20); lateLabel = text("", 20);
         root.addView(levelRow("Day begins", dayTime, dayLabel, Schedule.DAY));
         root.addView(levelRow("Night begins", nightTime, nightLabel, Schedule.EVENING));
@@ -113,7 +113,7 @@ public class MainActivity extends Activity {
         e.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL | android.text.InputType.TYPE_NUMBER_FLAG_SIGNED);
         return e;
     }
-    /** Late night is fixed at 15%: a time row with a static label, no steppers. */
+    /** Late night is fixed at 15% (or the night level when lower): a time row with a static label, no steppers. */
     private LinearLayout lateRow() {
         LinearLayout row = row();
         row.addView(text("Late night begins", 18), new LinearLayout.LayoutParams(dp(145), -2));
@@ -190,7 +190,7 @@ public class MainActivity extends Activity {
     }
 
     private void refresh() {
-        dayLabel.setText(dayLevel + "%"); nightLabel.setText(nightLevel + "%"); lateLabel.setText(Schedule.LATE_LEVEL + "%");
+        dayLabel.setText(dayLevel + "%"); nightLabel.setText(nightLevel + "%"); lateLabel.setText(Schedule.level(Schedule.LATE, dayLevel, nightLevel) + "%");
         boolean enabled = Backlight.enabled(this);
         boolean automatic = Backlight.prefs(this).getBoolean("solar", false);
         if (automatic) {
@@ -209,7 +209,7 @@ public class MainActivity extends Activity {
             else if (!error.isEmpty()) state = error;
             else if (Backlight.running(this)) state = "Running · level " + Backlight.desired(this) + "% · " + countdown();
             else if (enabled) state = "Schedule is enabled but not running (force-stop or update). Press Start schedule.";
-            else if (Backlight.prefs(this).contains("originals")) state = "Restoring original backlight settings…";
+            else if (Backlight.restorePending(this)) state = "Restoring original backlight settings…";
             else state = "Schedule stopped";
             status.setText(state);
         } catch (Exception e) {

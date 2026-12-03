@@ -6,10 +6,11 @@ SunDim adjusts a compatible Android TV’s panel backlight at local sunrise and 
 
 - Calculates sunrise and sunset daily, offline.
 - Editable coordinates, times, and day/night brightness levels.
-- Late night begins at a third configurable time (23:00 by default, two hours after sunset in solar mode) and dims to a fixed 15%.
+- Late night begins at a third configurable time (23:00 by default, two hours after sunset in solar mode) and dims to a fixed 15% (or to the night level, if that is lower).
 - Optional **night picture** profile: contrast, black level, gamma, and colour temperature are dimmed and warmed after sunset, the same way the TV’s own picture menu writes them.
 - No phone, hub, cloud account, internet permission, or ongoing ADB connection.
-- Reapplies the schedule on wake, on picture mode changes, and on every 30-second check, so a firmware reset cannot leave the panel at the wrong level.
+- Switches exactly at sunrise, sunset and late night rather than on the next check, and sends the new level to the panel before the per-mode bookkeeping.
+- Reapplies the schedule on wake (several times while the firmware settles), whenever the firmware rewrites picture settings (input switches, picture/HDR mode changes), within about a second of any outside change to the backlight, and on a 30-second check, so a firmware reset cannot leave the panel at the wrong level. After a wake the level is pushed to the panel again even when the setting already matches, through a one-step change held for 300 ms: the firmware ignores a write it considers unchanged, so a level missed while the panel was waking would otherwise stay wrong until the schedule was stopped and started.
 - Starts after TV boot and app updates; stopping restores the saved original settings.
 
 ## Compatibility
@@ -47,33 +48,39 @@ After sunset the app can also write the picture-quality settings the TV normally
 | Gamma | `picture_gamma` | 0–4 |
 | Warmth | `picture_color_temperature` | 0–4 |
 
-Defaults match the values observed on the reference TV, so switching the feature on changes nothing until you move a value. Every value is captured before it is first changed and restored at sunrise, when the feature is switched off, and when the schedule stops. Only settings that exist on your TV are touched. Because the visible effect is firmware-dependent and unverified here, treat ranges and results as best-effort and keep the app’s restore path intact.
+Defaults match the values observed on the reference TV, so switching the feature on changes nothing until you move a value. Each value is captured just before it is first changed at night and handed back once at sunrise, when the feature is switched off, or when the schedule stops. Outside that window SunDim never writes picture settings, so changes made in the TV's own picture menu are kept. Only settings that exist on your TV are touched.
+
+Upgrading from 1.0 to 1.1.0 while the schedule was running could delete these picture settings: 1.1.0 treated them as “originally absent” and removed them every 30 seconds. 1.1.1 fixes this. If `./control.sh dump` shows them as `null`, reset or adjust them once in the TV's picture menu. Because the visible effect is firmware-dependent and unverified here, treat ranges and results as best-effort and keep the app’s restore path intact.
 
 ## Automation over ADB
 
-`./control.sh` wraps `am broadcast` to the app’s protected control receiver:
+`./control.sh` wraps `am broadcast` to the app’s protected control receiver. The TV address is optional: without it, the scripts find the TV over mDNS (`adb mdns services`) when it is on the same network with network debugging on. Only a device that exposes `picture_backlight` is accepted, so a Fire TV or phone with ADB enabled is never picked by mistake.
 
 ```sh
-./control.sh TV_IP status       # enabled/running/desired/actual/applied/error, plus solar times
+./control.sh status             # enabled/running/desired/actual/applied/error, plus solar times
 ./control.sh TV_IP dump         # firmware probe: which settings exist and their values
-./control.sh TV_IP reapply      # re-send the current level without stopping the schedule
-./control.sh TV_IP enable
-./control.sh TV_IP disable      # restore originals
-./control.sh TV_IP configure --ei dayLevel 60 --ei nightLevel 25 --ei dayStart 480 --ei nightStart 1260 --ei lateStart 1380
-./control.sh TV_IP solar --ei latitude 40.99 --ef longitude 29.03
-./control.sh TV_IP night --ez enabled true --ei contrast 40 --ei gamma 1 --ei colorTemperature 4
+./control.sh reapply            # push the current level to the panel again without stopping the schedule
+./control.sh enable
+./control.sh disable            # restore originals
+./control.sh configure --ei dayLevel 60 --ei nightLevel 25 --ei dayStart 480 --ei nightStart 1260 --ei lateStart 1380
+./control.sh configure --ei nightLevel 20
+./control.sh configure --ez solar false   # use the fixed times instead of sunrise/sunset
+./control.sh solar --ed latitude 40.99 --ed longitude 29.03
+./control.sh night --ez enabled true --ei contrast 40 --ei gamma 1 --ei colorTemperature 4
 ```
+
+Settings left out of `configure`, `solar` and `night` keep their stored values. Numbers may be sent as `--ei`, `--ed`, `--ef` or `--es`, and a value that can’t be parsed is rejected with an error instead of being replaced by a default.
 
 The receiver is exported but guarded by `android.permission.DUMP`, so only the ADB shell and system apps can drive it. No network access is used or required.
 
 ## Build and develop
 
-Requires a JDK supporting Java 8 compilation, Android SDK platform 34, build tools 36.0.0, and ADB for deployment. No Gradle or external libraries are required. The version is read from `VERSION` (name on line 1, code on line 2) and injected at build time.
+Requires a JDK supporting Java 8 compilation, Android SDK platform 34, build tools 36.0.0, and ADB for deployment. No Gradle or external libraries are required. The version is read from `VERSION` (name on line 1, code on line 2) and replaces the manifest’s version at build time.
 
 ```sh
 ./test.sh
 ./build.sh
-./deploy.sh TV_IP
+./deploy.sh            # finds the TV over mDNS; or ./deploy.sh TV_IP
 ```
 
 `ANDROID_SDK_ROOT` defaults to `$HOME/Library/Android/sdk`; override it for another SDK location. Source lives in `src/`, resources in `res/`, and tests in `tests/`. CI (`.github/workflows/ci.yml`) runs the unit tests and a throwaway-signed build on every push.

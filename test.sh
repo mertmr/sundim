@@ -10,11 +10,14 @@ javac -d build/tests \
     src/local/tv/backlight/Store.java \
     src/local/tv/backlight/Backup.java \
     src/local/tv/backlight/PictureProfile.java \
+    src/local/tv/backlight/NightPicture.java \
     tests/TimeWindowTest.java \
     tests/SunTimesTest.java \
     tests/ScheduleTest.java \
-    tests/BackupTest.java
+    tests/BackupTest.java \
+    tests/NightPictureTest.java
 java -cp build/tests TimeWindowTest
 java -cp build/tests SunTimesTest
 java -cp build/tests ScheduleTest
 java -cp build/tests BackupTest
+java -cp build/tests NightPictureTest

@@ -97,16 +97,36 @@ public final class Backlight {
     }
 
     /**
-     * Re-sends the backlight value. The firmware only pushes {@link #BACKLIGHT}
-     * to the panel when it observes a change, and a standby wake or an input
-     * switch can reset the panel while the stored value still matches the
-     * schedule. An unchanged value is therefore re-sent through one adjacent
-     * step, which is imperceptible but guarantees a real change notification.
+     * How long an adjacent value is held before the scheduled one is written
+     * back. The Vestel settings service handles change notifications
+     * asynchronously and compares the <em>current</em> setting with its own
+     * panel config ({@code g_disp__disp_back_light}); writing both values back
+     * to back means it sees the final value twice, finds it unchanged and never
+     * touches the panel. A held step is handled as a real change.
      */
-    private static void writeBacklight(Context c, String value, int level) {
-        if (value.equals(read(c, BACKLIGHT)))
-            writeBacklightRaw(c, Integer.toString(level >= Schedule.MAX_LEVEL ? level - 1 : level + 1));
-        writeBacklightRaw(c, value);
+    static final long REPUSH_HOLD_MS = 300L;
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    /**
+     * Writes the backlight. A changed value reaches the panel by itself. With
+     * {@code force}, an unchanged value is pushed again through one adjacent
+     * step held for {@link #REPUSH_HOLD_MS}: after a standby wake the panel can
+     * miss the one real write while the setting and the firmware config both
+     * already say the scheduled level, and nothing short of a real change makes
+     * the firmware send it again (which is why stopping and starting fixed it).
+     */
+    private static void writeBacklight(final Context c, String value, int level, boolean force) {
+        if (!value.equals(read(c, BACKLIGHT))) { writeBacklightRaw(c, value); return; }
+        if (!force) return;
+        writeBacklightRaw(c, Integer.toString(level >= Schedule.MAX_LEVEL ? level - 1 : level + 1));
+        MAIN.postDelayed(() -> {
+            try {
+                // Re-evaluated in case the phase changed while the step was held.
+                if (enabled(c)) writeBacklightRaw(c, Integer.toString(desired(c)));
+            } catch (Exception e) {
+                prefs(c).edit().putString("lastError", String.valueOf(e.getMessage())).apply();
+            }
+        }, REPUSH_HOLD_MS);
     }
 
     private static void writeBacklightRaw(Context c, String value) {
@@ -129,12 +149,16 @@ public final class Backlight {
         return "backlight_slider_PICTURE_MODE_" + mode + "_" + source;
     }
 
-    /** Every key the schedule may write, in the order restore should touch them. */
+    /**
+     * Every backlight key the schedule may write, in the order restore should
+     * touch them. Picture keys are deliberately not included: they are only
+     * captured while the night picture overrides them (see {@link NightPicture}),
+     * so a snapshot taken at start never pins the picture menu.
+     */
     static List<String> managedKeys() {
         List<String> keys = new ArrayList<>();
         for (String key : MODE_KEYS) keys.add(key);
         for (String mode : MODES) for (int source = 0; source <= 1; source++) keys.add(sliderKey(mode, source));
-        keys.addAll(PictureProfile.keys());
         keys.add(BACKLIGHT); // applied last, matching the order the panel expects
         return keys;
     }
@@ -146,8 +170,8 @@ public final class Backlight {
         catch (Exception e) { return fallback; }
     }
 
-    private static double latitude(Context c) { return Math.max(-89.9, Math.min(89.9, coordinate(c, "latitude", 41.0082))); }
-    private static double longitude(Context c) { return Math.max(-180, Math.min(180, coordinate(c, "longitude", 28.9784))); }
+    static double latitude(Context c) { return Math.max(-89.9, Math.min(89.9, coordinate(c, "latitude", 41.0082))); }
+    static double longitude(Context c) { return Math.max(-180, Math.min(180, coordinate(c, "longitude", 28.9784))); }
 
     /** Never throws: out-of-range stored coordinates are clamped, not fatal. */
     static SunTimes sun(Context c) {
@@ -178,19 +202,11 @@ public final class Backlight {
                 p.getInt("dayStart", 480), p.getInt("nightStart", 1260), lateStart(c));
     }
 
+    /** The late-night start actually used; see {@link Schedule#resolveLateStart}. */
     static int lateStart(Context c) {
         SharedPreferences p = prefs(c);
-        int late = p.getInt("lateStart", Schedule.DEFAULT_LATE_START);
-        int day = p.getInt("dayStart", 480), night = p.getInt("nightStart", 1260);
-        if (late != day && late != night) return late;
-        // Upgrade path: installs saved before the third stage existed have no
-        // lateStart; if the default collides with a custom nightStart, nudge it
-        // instead of throwing on every service tick until the user re-saves.
-        for (int candidate : new int[]{(night + Schedule.LATE_DELAY_MIN) % 1440,
-                (night + 60) % 1440, (night + 1) % 1440}) {
-            if (candidate != day && candidate != night) return candidate;
-        }
-        return late;
+        return Schedule.resolveLateStart(p.getInt("lateStart", Schedule.DEFAULT_LATE_START),
+                p.getInt("dayStart", 480), p.getInt("nightStart", 1260));
     }
 
     static long lateDelayMs() {
@@ -208,10 +224,13 @@ public final class Backlight {
         if (p.getBoolean("solar", false)) {
             SunTimes today = sun(c);
             if (today.sunrise == Long.MIN_VALUE) return -1L;
+            Calendar yesterdayCal = Calendar.getInstance();
+            yesterdayCal.add(Calendar.DAY_OF_YEAR, -1);
             Calendar tomorrowCal = Calendar.getInstance();
             tomorrowCal.add(Calendar.DAY_OF_YEAR, 1);
+            SunTimes yesterday = SunTimes.forDate(yesterdayCal, latitude(c), longitude(c));
             SunTimes tomorrow = SunTimes.forDate(tomorrowCal, latitude(c), longitude(c));
-            return Schedule.millisUntilNextSolarChange(System.currentTimeMillis(), today, tomorrow, lateDelayMs());
+            return Schedule.millisUntilNextSolarChange(System.currentTimeMillis(), yesterday, today, tomorrow, lateDelayMs());
         }
         return Schedule.millisUntilNextFixedChange(Calendar.getInstance(),
                 p.getInt("dayStart", 480), p.getInt("nightStart", 1260), lateStart(c));
@@ -283,9 +302,39 @@ public final class Backlight {
         return snapshot;
     }
 
-    private static Map<String, String> originals(Context c) {
+    /** Picture values captured before the active night override, or null when none is active. */
+    private static Map<String, String> pictureSnapshot(Context c) {
+        String raw = prefs(c).getString("pictureOriginals", null);
+        return raw == null ? null : decode(raw);
+    }
+
+    private static void savePictureSnapshot(Context c, Map<String, String> snapshot) {
+        SharedPreferences.Editor edit = prefs(c).edit();
+        if (snapshot == null) edit.remove("pictureOriginals");
+        else edit.putString("pictureOriginals", encode(snapshot));
+        edit.commit();
+    }
+
+    /** True while settings still have to be handed back after the schedule stopped. */
+    static boolean restorePending(Context c) {
+        return prefs(c).contains("originals") || prefs(c).contains("pictureOriginals");
+    }
+
+    /**
+     * Release 1.1.0 captured the picture keys together with the backlight at
+     * start and forced them back every day. Those values become the picture
+     * snapshot, so they are handed back once and then left alone.
+     */
+    private static void migrateLegacyPicture(Context c) {
         String raw = prefs(c).getString("originals", null);
-        return raw == null ? Collections.<String, String>emptyMap() : decode(raw);
+        if (raw == null) return;
+        Map<String, String> originals = decode(raw);
+        Map<String, String> legacy = new LinkedHashMap<>();
+        for (String key : PictureProfile.keys()) if (originals.containsKey(key)) legacy.put(key, originals.remove(key));
+        if (legacy.isEmpty()) return;
+        Map<String, String> snapshot = pictureSnapshot(c);
+        if (snapshot != null) for (Map.Entry<String, String> e : snapshot.entrySet()) legacy.put(e.getKey(), e.getValue());
+        prefs(c).edit().putString("pictureOriginals", encode(legacy)).putString("originals", encode(originals)).commit();
     }
 
     // ------------------------------------------------------------------ actions
@@ -301,7 +350,14 @@ public final class Backlight {
         c.startForegroundService(new Intent(c, ScheduleService.class));
     }
 
-    static void apply(Context c) {
+    /** Regular check: corrects the backlight only when the setting is wrong. */
+    static void apply(Context c) { apply(c, false); }
+
+    /**
+     * @param force also push an unchanged level to the panel again; used after
+     *              wake, picture-pipeline changes and the {@code reapply} command
+     */
+    static void apply(Context c, boolean force) {
         if (!enabled(c) || !permitted(c)) return;
         heartbeat(c);
         int current = phase(c);
@@ -310,16 +366,22 @@ public final class Backlight {
         String value = Integer.toString(level);
         Store store = store(c);
         String error = "";
-        try {
-            // Populate remembered levels before turning off content-based Eco modes.
-            for (String mode : MODES) for (int source = 0; source <= 1; source++) store.write(sliderKey(mode, source), value);
-            for (String key : MODE_KEYS) store.write(key, "0");
-        } catch (Exception e) {
-            // One rejected auxiliary key must not keep the panel from reaching
-            // the scheduled level; report it and still write the backlight.
-            error = String.valueOf(e.getMessage());
+        boolean ecoOff = true;
+        for (String key : MODE_KEYS) if (read(c, key) != null && !"0".equals(read(c, key))) ecoOff = false;
+        if (ecoOff) {
+            // Usual case: the panel gets the new level first, and the 80
+            // remembered per-mode levels (each its own settings write and change
+            // notification) follow instead of delaying it.
+            writeBacklight(c, value, level, force);
+            error = writeAuxiliary(store, value);
+        } else {
+            // Content-based Eco backlight is on (first start, or the firmware
+            // re-enabled it): populate remembered levels and turn it off before
+            // the backlight, so the Eco transition cannot overwrite it.
+            error = writeAuxiliary(store, value);
+            writeBacklight(c, value, level, force);
         }
-        writeBacklight(c, value, level);
+        migrateLegacyPicture(c);
         applyPicture(c, store, current != Schedule.DAY);
         SharedPreferences.Editor result = p.edit().putLong("appliedAt", System.currentTimeMillis());
         if (!error.equals(lastError(c))) result.putString("lastError", error);
@@ -327,23 +389,35 @@ public final class Backlight {
     }
 
     /**
-     * Applies the experimental night picture profile at night and returns every
-     * managed picture setting to its backed-up value during the day, or when the
-     * feature is switched off. Only keys the profile actually names are touched.
+     * Writes the remembered per-mode levels, then turns off content-based Eco
+     * backlight. One rejected key must not keep the panel from reaching the
+     * scheduled level, so failures are returned instead of thrown.
+     */
+    private static String writeAuxiliary(Store store, String value) {
+        try {
+            for (String mode : MODES) for (int source = 0; source <= 1; source++) store.write(sliderKey(mode, source), value);
+            for (String key : MODE_KEYS) store.write(key, "0");
+            return "";
+        } catch (Exception e) {
+            return String.valueOf(e.getMessage());
+        }
+    }
+
+    /**
+     * Applies the experimental night picture profile at night. Values are
+     * captured just before the first override and handed back once at sunrise,
+     * when the feature is switched off, or when the schedule stops; otherwise
+     * the picture settings are left entirely to the television.
      */
     private static void applyPicture(Context c, Store store, boolean night) {
-        Map<String, String> originals = originals(c);
-        Map<String, String> profile = nightPictureEnabled(c) ? nightPictureProfile(c) : Collections.<String, String>emptyMap();
-        for (String key : PictureProfile.keys()) {
-            String original = originals.get(key);
-            String target = night && profile.containsKey(key) ? profile.get(key) : original;
-            String current = store.read(key);
-            if (target == null) {
-                if (current != null) store.delete(key);
-            } else if (!target.equals(current)) {
-                store.write(key, target);
-            }
-        }
+        Map<String, String> profile = night && nightPictureEnabled(c) ? nightPictureProfile(c) : Collections.<String, String>emptyMap();
+        Map<String, String> snapshot = pictureSnapshot(c);
+        if (snapshot == null && profile.isEmpty()) return;
+        Map<String, String> planned = NightPicture.plan(store, snapshot, profile);
+        // Persist the captured values before anything is overwritten.
+        if (!planned.equals(snapshot)) savePictureSnapshot(c, planned);
+        Map<String, String> remaining = NightPicture.apply(store, planned, profile);
+        if (remaining == null ? !planned.isEmpty() : !remaining.equals(planned)) savePictureSnapshot(c, remaining);
     }
 
     static void disable(Context c) {
@@ -356,12 +430,17 @@ public final class Backlight {
     }
 
     static void restore(Context c, boolean finish) {
-        if (enabled(c)) return;
-        String raw = prefs(c).getString("originals", null);
-        if (raw == null) return;
+        if (enabled(c) || !restorePending(c)) return;
         try {
-            Backup.restore(store(c), decode(raw), managedKeys());
-            if (finish) prefs(c).edit().remove("originals").commit();
+            migrateLegacyPicture(c);
+            Store store = store(c);
+            String error = null;
+            try { NightPicture.restore(store, pictureSnapshot(c)); }
+            catch (Exception e) { error = e.getMessage(); }
+            String raw = prefs(c).getString("originals", null);
+            if (raw != null) Backup.restore(store, decode(raw), managedKeys());
+            if (error != null) throw new IllegalStateException(error);
+            if (finish) prefs(c).edit().remove("originals").remove("pictureOriginals").putString("lastError", "").commit();
         } catch (Exception e) {
             prefs(c).edit().putString("lastError", "Restore failed: " + e.getMessage()).commit();
         }

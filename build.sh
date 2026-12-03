@@ -8,11 +8,13 @@ TV_BUILD_TOOLS="$ANDROID_SDK_ROOT/build-tools/$TV_BUILD_TOOLS_VERSION"
 TV_ANDROID_JAR="$ANDROID_SDK_ROOT/platforms/android-34/android.jar"
 VERSION_NAME=$(sed -n '1p' VERSION)
 VERSION_CODE=$(sed -n '2p' VERSION)
+# Start clean so classes from deleted sources never reach the APK.
+rm -rf build/classes build/dex build/gen
 mkdir -p build/classes build/dex build/gen
 "$TV_BUILD_TOOLS/aapt2" compile --dir res -o build/resources.zip
 "$TV_BUILD_TOOLS/aapt2" link -o build/unsigned.apk --manifest AndroidManifest.xml \
     -I "$TV_ANDROID_JAR" --java build/gen \
-    --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" build/resources.zip
+    --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" --replace-version build/resources.zip
 find src build/gen -name '*.java' > build/sources.txt
 javac --release 8 -classpath "$TV_ANDROID_JAR" -d build/classes @build/sources.txt
 jar cf build/classes.jar -C build/classes .

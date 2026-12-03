@@ -28,6 +28,8 @@ public class ScheduleTest {
         check(Schedule.level(Schedule.DAY, 60, 25) == 60, "three-stage day");
         check(Schedule.level(Schedule.EVENING, 60, 25) == 25, "three-stage evening");
         check(Schedule.level(Schedule.LATE, 60, 25) == 15, "three-stage late fixed at 15");
+        check(Schedule.level(Schedule.LATE, 60, 10) == 10, "late never brighter than a dimmer night");
+        check(Schedule.level(Schedule.LATE, 60, 0) == 5, "late follows clamped night");
         check(Schedule.LATE_LEVEL == 15, "late fixed at 15");
         check(Schedule.LATE_DELAY_MIN == 120, "delay fixed at 120");
     }
@@ -73,6 +75,9 @@ public class ScheduleTest {
         check(toDay == 9 * 60 * 60000L, "late countdown reaches 08:00, got " + toDay);
         try { Schedule.millisUntilNextFixedChange(c, 60, 120, 60); throw new AssertionError("equal times accepted"); }
         catch (IllegalArgumentException expected) { }
+        check(Schedule.resolveLateStart(1380, 480, 1260) == 1380, "valid late kept");
+        check(Schedule.resolveLateStart(1380, 480, 1380) == 60, "late colliding with night nudged");
+        check(Schedule.resolveLateStart(480, 480, 1260) == 1380, "late colliding with day nudged");
     }
 
     static Calendar date(int y, int m, int d) {
@@ -112,6 +117,16 @@ public class ScheduleTest {
         check(toLate == delay, "countdown sunset->late, got " + toLate);
         long toMorning = Schedule.millisUntilNextSolarChange(today.sunset + delay, today, tomorrow, delay);
         check(toMorning == tomorrow.sunrise - (today.sunset + delay), "countdown late->sunrise, got " + toMorning);
+        // High-latitude summer: late night starts after midnight from yesterday's
+        // sunset; the countdown must stop there, not jump to sunrise.
+        SunTimes oslo0 = SunTimes.forDate(date(2026, 6, 20), 59.91, 10.75);
+        SunTimes oslo1 = SunTimes.forDate(date(2026, 6, 21), 59.91, 10.75);
+        SunTimes oslo2 = SunTimes.forDate(date(2026, 6, 22), 59.91, 10.75);
+        long lateAfterMidnight = oslo0.sunset + delay;
+        check(lateAfterMidnight < oslo1.sunrise, "oslo setup: late starts before sunrise");
+        long now = lateAfterMidnight - 60000L;
+        check(Schedule.millisUntilNextSolarChange(now, oslo0, oslo1, oslo2, delay) == 60000L, "countdown reaches late after midnight");
+        check(Schedule.millisUntilNextSolarChange(lateAfterMidnight, oslo0, oslo1, oslo2, delay) == oslo1.sunrise - lateAfterMidnight, "then sunrise");
     }
 
     static void pictureProfileBounds() {

@@ -28,13 +28,26 @@ public final class Backup {
     /**
      * Restores every key present in {@code snapshot}. Keys that exist in
      * {@code keys} but not in the snapshot are skipped.
+     *
+     * @throws IllegalStateException after trying every key, naming those that failed
      */
     public static void restore(Store store, Map<String, String> snapshot, Collection<String> keys) {
+        // A key the firmware rejects must not stop the remaining keys (the
+        // backlight itself comes last) from being restored. Failures are
+        // collected and reported together once every key has been tried.
+        StringBuilder failed = new StringBuilder();
+        RuntimeException first = null;
         for (String key : keys) {
             if (!snapshot.containsKey(key)) continue;
             String value = snapshot.get(key);
-            if (value == null || ABSENT.equals(value)) store.delete(key);
-            else store.write(key, value);
+            try {
+                if (value == null || ABSENT.equals(value)) store.delete(key);
+                else store.write(key, value);
+            } catch (RuntimeException e) {
+                if (first == null) first = e;
+                failed.append(failed.length() == 0 ? "" : ", ").append(key);
+            }
         }
+        if (first != null) throw new IllegalStateException("Could not restore " + failed, first);
     }
 }

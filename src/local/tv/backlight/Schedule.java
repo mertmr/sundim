@@ -8,7 +8,7 @@ import java.util.Calendar;
 public final class Schedule {
     public static final int MIN_LEVEL = 5;
     public static final int MAX_LEVEL = 100;
-    /** Late-night level: fixed, always dimmer than the evening level. */
+    /** Late-night level: fixed, unless the evening level is already dimmer. */
     public static final int LATE_LEVEL = 15;
     /** Late-night start for fixed schedules without a stored value (23:00). */
     public static final int DEFAULT_LATE_START = 23 * 60;
@@ -41,7 +41,8 @@ public final class Schedule {
     }
 
     public static int level(int phase, int dayLevel, int nightLevel) {
-        if (phase == LATE) return LATE_LEVEL;
+        // Late night must never be brighter than the evening before it.
+        if (phase == LATE) return Math.min(LATE_LEVEL, clampLevel(nightLevel));
         if (phase == EVENING) return clampLevel(nightLevel);
         return clampLevel(dayLevel);
     }
@@ -84,6 +85,20 @@ public final class Schedule {
         return now >= lateStart ? LATE : EVENING;
     }
 
+    /**
+     * Late-night start actually used by a fixed schedule. A stored value that
+     * collides with day or night (for example an install saved before the third
+     * stage existed) is nudged instead of failing on every tick.
+     */
+    public static int resolveLateStart(int lateStart, int dayStart, int nightStart) {
+        if (lateStart != dayStart && lateStart != nightStart) return lateStart;
+        for (int candidate : new int[]{(nightStart + LATE_DELAY_MIN) % 1440,
+                (nightStart + 60) % 1440, (nightStart + 1) % 1440}) {
+            if (candidate != dayStart && candidate != nightStart) return candidate;
+        }
+        return lateStart;
+    }
+
     /** Milliseconds from {@code now} until the next fixed-schedule boundary. */
     public static long millisUntilNextFixedChange(Calendar now, int dayStart, int nightStart) {
         if (dayStart == nightStart) throw new IllegalArgumentException("Start times must differ");
@@ -120,9 +135,21 @@ public final class Schedule {
      * sunset + delay), or -1 when there is none (polar day/night).
      */
     public static long millisUntilNextSolarChange(long now, SunTimes today, SunTimes tomorrow, long lateDelayMs) {
+        return millisUntilNextSolarChange(now, null, today, tomorrow, lateDelayMs);
+    }
+
+    /**
+     * As above, but also counts a late night that started from yesterday's
+     * sunset and begins after midnight (late summer sunsets at high latitude).
+     */
+    public static long millisUntilNextSolarChange(long now, SunTimes yesterday, SunTimes today, SunTimes tomorrow, long lateDelayMs) {
         if (today == null) throw new IllegalArgumentException("Today's sun times are required");
         if (today.sunrise == Long.MIN_VALUE) return -1L;
         long best = Long.MAX_VALUE;
+        if (yesterday != null && yesterday.sunrise != Long.MIN_VALUE) {
+            long yesterdayLate = yesterday.sunset + lateDelayMs;
+            if (yesterdayLate < today.sunrise && yesterdayLate > now) best = yesterdayLate - now;
+        }
         long lateStart = today.sunset + lateDelayMs;
         boolean lateCapped = tomorrow != null && tomorrow.sunrise != Long.MIN_VALUE && lateStart >= tomorrow.sunrise;
         long[] candidates = tomorrow != null && tomorrow.sunrise != Long.MIN_VALUE
